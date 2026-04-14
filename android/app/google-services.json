@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "822567815193",
+    "firebase_url": "https://hvac-a891c-default-rtdb.europe-west1.firebasedatabase.app",
+    "project_id": "hvac-a891c",
+    "storage_bucket": "hvac-a891c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:822567815193:android:45d78f61b9b43709f0c288",
+        "android_client_info": {
+          "package_name": "com.example.mdp_hvac"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDhEgBx59BXI3l1gZ3usdZ4gRlsuuTvWqY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

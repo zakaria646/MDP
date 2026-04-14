@@ -1,8 +1,17 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_database/firebase_database.dart';
+import 'firebase_options.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
   runApp(const HvacApp());
 }
 
@@ -42,6 +51,17 @@ extension HvacSystemMeta on HvacSystemType {
     }
   }
 
+  String get apiPath {
+    switch (this) {
+      case HvacSystemType.split:
+        return 'split';
+      case HvacSystemType.chiller:
+        return 'chiller';
+      case HvacSystemType.vrf:
+        return 'vrf';
+    }
+  }
+
   IconData get icon {
     switch (this) {
       case HvacSystemType.split:
@@ -54,8 +74,25 @@ extension HvacSystemMeta on HvacSystemType {
   }
 }
 
-class HvacApp extends StatelessWidget {
+class HvacApp extends StatefulWidget {
   const HvacApp({super.key});
+
+  @override
+  State<HvacApp> createState() => _HvacAppState();
+}
+
+class _HvacAppState extends State<HvacApp> {
+  Future<void> signInAnonymously() async {
+    if (FirebaseAuth.instance.currentUser == null) {
+      await FirebaseAuth.instance.signInAnonymously();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    signInAnonymously();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -252,37 +289,82 @@ class DashboardScreen extends StatefulWidget {
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
-  bool isSystemOn = true;
+  bool isSystemOn = false;
+  double temperature = 0;
+  double voltage = 0;
+  String status = 'OFF';
+  DateTime lastUpdated = DateTime.now();
+  bool acOn = false;
+  bool fanOn = false;
+  bool heaterOn = false;
+  final List<double> history = [];
 
-  ({double temperature, double power, List<double> history}) get metrics {
-    switch (widget.systemType) {
-      case HvacSystemType.split:
-        return (
-          temperature: 22.6,
-          power: 3.2,
-          history: const [19.4, 19.8, 20.1, 20.9, 21.7, 22.2, 22.0, 22.6],
-        );
-      case HvacSystemType.chiller:
-        return (
-          temperature: 7.4,
-          power: 18.7,
-          history: const [8.3, 8.0, 7.9, 7.7, 7.6, 7.5, 7.4, 7.4],
-        );
-      case HvacSystemType.vrf:
-        return (
-          temperature: 23.1,
-          power: 9.6,
-          history: const [24.4, 24.0, 23.8, 23.6, 23.5, 23.4, 23.2, 23.1],
-        );
+  final DatabaseReference tempRef =
+      FirebaseDatabase.instance.ref('hvac/data/temperature');
+  final DatabaseReference voltageRef =
+      FirebaseDatabase.instance.ref('hvac/data/voltage');
+  final DatabaseReference statusRef =
+      FirebaseDatabase.instance.ref('hvac/data/status');
+
+  final DatabaseReference acRef = FirebaseDatabase.instance.ref('hvac/commands/ac');
+  final DatabaseReference fanRef = FirebaseDatabase.instance.ref('hvac/commands/fan');
+  final DatabaseReference heaterRef = FirebaseDatabase.instance.ref('hvac/commands/heater');
+
+  final List<StreamSubscription<DatabaseEvent>> _subscriptions = [];
+
+  @override
+  void initState() {
+    super.initState();
+    listenToFirebase();
+  }
+
+  @override
+  void dispose() {
+    for (final sub in _subscriptions) {
+      sub.cancel();
     }
+    super.dispose();
+  }
+
+  void listenToFirebase() {
+    _subscriptions.add(
+      tempRef.onValue.listen((event) {
+        if (event.snapshot.value != null) {
+          temperature = double.tryParse(event.snapshot.value.toString()) ?? temperature;
+          history.add(temperature);
+          if (history.length > 8) {
+            history.removeAt(0);
+          }
+          lastUpdated = DateTime.now();
+          setState(() {});
+        }
+      }),
+    );
+
+    _subscriptions.add(
+      voltageRef.onValue.listen((event) {
+        if (event.snapshot.value != null) {
+          voltage = double.tryParse(event.snapshot.value.toString()) ?? voltage;
+          lastUpdated = DateTime.now();
+          setState(() {});
+        }
+      }),
+    );
+
+    _subscriptions.add(
+      statusRef.onValue.listen((event) {
+        if (event.snapshot.value != null) {
+          status = event.snapshot.value.toString();
+          isSystemOn = status.toUpperCase() == 'ON';
+          lastUpdated = DateTime.now();
+          setState(() {});
+        }
+      }),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final currentTemp = metrics.temperature;
-    final powerConsumption = metrics.power;
-    final history = metrics.history;
-
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -299,6 +381,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           '${widget.systemType.shortName} Dashboard',
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
+        actions: const [],
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
@@ -316,9 +399,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   children: [
                     _OverviewBanner(
                       systemType: widget.systemType,
-                      currentTemp: currentTemp,
-                      powerConsumption: powerConsumption,
+                      currentTemp: temperature,
+                      voltage: voltage,
                       isSystemOn: isSystemOn,
+                      lastUpdated: lastUpdated,
                     ),
                     const SizedBox(height: 16),
                     GridView.count(
@@ -331,21 +415,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       children: [
                         MetricCard(
                           title: 'Current Temperature',
-                          value: '${currentTemp.toStringAsFixed(1)} C',
+                          value: '${temperature.toStringAsFixed(1)} C',
                           icon: Icons.thermostat_rounded,
                           accent: const Color(0xFFEA580C),
-                          trendLabel: '+0.4 C vs last hour',
+                          trendLabel: _temperatureTrendLabel(history),
                         ),
                         MetricCard(
-                          title: 'Power Consumption',
-                          value: '${powerConsumption.toStringAsFixed(1)} kW',
-                          icon: Icons.electric_bolt_rounded,
+                          title: 'Voltage',
+                          value: '${voltage.toStringAsFixed(1)} V',
+                          icon: Icons.bolt,
                           accent: const Color(0xFF0284C7),
-                          trendLabel: '-4% efficiency gain',
+                          trendLabel: 'Live reading',
                         ),
                         StatusCard(
                           isOn: isSystemOn,
-                          onToggle: (value) => setState(() => isSystemOn = value),
+                          statusText: status,
+                          acOn: acOn,
+                          fanOn: fanOn,
+                          heaterOn: heaterOn,
+                          onSystemToggle: _toggleSystem,
+                          onAcToggle: (value) => _setCommand(acRef, value, (v) => acOn = v),
+                          onFanToggle: (value) => _setCommand(fanRef, value, (v) => fanOn = v),
+                          onHeaterToggle: (value) =>
+                              _setCommand(heaterRef, value, (v) => heaterOn = v),
                         ),
                       ],
                     ),
@@ -363,20 +455,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
     );
   }
+
+  String _temperatureTrendLabel(List<double> values) {
+    if (values.length < 2) return 'No trend data';
+    final delta = values.last - values[values.length - 2];
+    final sign = delta >= 0 ? '+' : '';
+    return '$sign${delta.toStringAsFixed(1)} C vs last hour';
+  }
+
+  void _toggleSystem(bool value) {
+    statusRef.set(value ? 'ON' : 'OFF');
+    setState(() {
+      isSystemOn = value;
+      status = value ? 'ON' : 'OFF';
+    });
+  }
+
+  void _setCommand(
+    DatabaseReference ref,
+    bool value,
+    void Function(bool) onLocalUpdate,
+  ) {
+    ref.set(value ? 1 : 0);
+    setState(() {
+      onLocalUpdate(value);
+    });
+  }
 }
 
 class _OverviewBanner extends StatelessWidget {
   const _OverviewBanner({
     required this.systemType,
     required this.currentTemp,
-    required this.powerConsumption,
+    required this.voltage,
     required this.isSystemOn,
+    required this.lastUpdated,
   });
 
   final HvacSystemType systemType;
   final double currentTemp;
-  final double powerConsumption;
+  final double voltage;
   final bool isSystemOn;
+  final DateTime lastUpdated;
 
   @override
   Widget build(BuildContext context) {
@@ -456,7 +576,7 @@ class _OverviewBanner extends StatelessWidget {
                 const Icon(Icons.event_note_rounded, color: Colors.white, size: 18),
                 const SizedBox(width: 8),
                 Text(
-                  dateLabel,
+                  '$dateLabel - ${lastUpdated.hour.toString().padLeft(2, '0')}:${lastUpdated.minute.toString().padLeft(2, '0')}',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w600,
@@ -483,7 +603,7 @@ class _OverviewBanner extends StatelessWidget {
               ),
               _KpiChip(
                 icon: Icons.bolt,
-                label: '${powerConsumption.toStringAsFixed(1)} kW',
+                label: '${voltage.toStringAsFixed(1)} V',
               ),
             ],
           ),
@@ -603,11 +723,25 @@ class StatusCard extends StatelessWidget {
   const StatusCard({
     super.key,
     required this.isOn,
-    required this.onToggle,
+    required this.statusText,
+    required this.acOn,
+    required this.fanOn,
+    required this.heaterOn,
+    required this.onSystemToggle,
+    required this.onAcToggle,
+    required this.onFanToggle,
+    required this.onHeaterToggle,
   });
 
   final bool isOn;
-  final ValueChanged<bool> onToggle;
+  final String statusText;
+  final bool acOn;
+  final bool fanOn;
+  final bool heaterOn;
+  final ValueChanged<bool> onSystemToggle;
+  final ValueChanged<bool> onAcToggle;
+  final ValueChanged<bool> onFanToggle;
+  final ValueChanged<bool> onHeaterToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -618,53 +752,97 @@ class StatusCard extends StatelessWidget {
       color: bg,
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('System Status', style: Theme.of(context).textTheme.titleSmall),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: tone.withAlpha(22),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    isOn ? 'ACTIVE' : 'STANDBY',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: tone,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.5,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('System Status', style: Theme.of(context).textTheme.titleSmall),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: tone.withAlpha(22),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      isOn ? 'ACTIVE' : 'STANDBY',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: tone,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.5,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-            const Spacer(),
-            Text(
-              isOn ? 'ON' : 'OFF',
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: tone,
-                    fontWeight: FontWeight.w800,
-                  ),
-            ),
-            const SizedBox(height: 10),
-            SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                isOn ? 'Cooling cycle enabled' : 'System paused',
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ],
               ),
-              value: isOn,
-              onChanged: onToggle,
-              activeColor: tone,
-            ),
-          ],
+              const SizedBox(height: 12),
+              Text(
+                statusText,
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: tone,
+                      fontWeight: FontWeight.w800,
+                    ),
+              ),
+              const SizedBox(height: 10),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  isOn ? 'Cooling cycle enabled' : 'System paused',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+                value: isOn,
+                onChanged: onSystemToggle,
+                activeColor: tone,
+              ),
+              const Divider(height: 20),
+              _CommandToggle(
+                label: 'AC',
+                value: acOn,
+                onChanged: onAcToggle,
+              ),
+              _CommandToggle(
+                label: 'Fan',
+                value: fanOn,
+                onChanged: onFanToggle,
+              ),
+              _CommandToggle(
+                label: 'Heater',
+                value: heaterOn,
+                onChanged: onHeaterToggle,
+              ),
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _CommandToggle extends StatelessWidget {
+  const _CommandToggle({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile.adaptive(
+      contentPadding: EdgeInsets.zero,
+      title: Text(
+        label,
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+      ),
+      value: value,
+      onChanged: onChanged,
     );
   }
 }
@@ -680,8 +858,9 @@ class _ChartCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final minTemp = history.reduce(math.min);
-    final maxTemp = history.reduce(math.max);
+    final safeHistory = history.isEmpty ? const [0.0] : history;
+    final minTemp = safeHistory.reduce(math.min);
+    final maxTemp = safeHistory.reduce(math.max);
 
     return Card(
       child: Padding(
@@ -726,7 +905,7 @@ class _ChartCard extends StatelessWidget {
               ),
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
               child: CustomPaint(
-                painter: TemperatureChartPainter(history),
+                painter: TemperatureChartPainter(safeHistory),
               ),
             ),
             const SizedBox(height: 8),
