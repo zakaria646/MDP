@@ -60,6 +60,18 @@ class FirebaseHvacService {
   DatabaseReference get heaterRef =>
       FirebaseDatabase.instance.ref('$_basePath/commands/heater');
 
+  DatabaseReference roomUnitRef(String roomId, int unitIndex) {
+    return FirebaseDatabase.instance.ref('$_basePath/rooms/$roomId/ac_$unitIndex');
+  }
+
+  DatabaseReference roomUnitFaultRef(String roomId, int unitIndex) {
+    return FirebaseDatabase.instance.ref('$_basePath/rooms/$roomId/ac_${unitIndex}_fault');
+  }
+
+  DatabaseReference roomUnitErrorRef(String roomId, int unitIndex) {
+    return FirebaseDatabase.instance.ref('$_basePath/rooms/$roomId/ac_${unitIndex}_error');
+  }
+
   Future<void> ensureAnonymousSignIn() async {
     if (FirebaseAuth.instance.currentUser == null) {
       await FirebaseAuth.instance.signInAnonymously();
@@ -76,6 +88,15 @@ class FirebaseHvacService {
 
   Stream<double> co2Stream() {
     return co2Ref.onValue.map(_doubleFromEvent);
+  }
+
+  Stream<bool> roomUnitFaultStream(String roomId, int unitIndex) {
+    return roomUnitFaultRef(roomId, unitIndex).onValue.map(_boolFromEvent);
+  }
+
+  Stream<String> roomUnitErrorStream(String roomId, int unitIndex) {
+    return roomUnitErrorRef(roomId, unitIndex).onValue
+        .map((event) => event.snapshot.value?.toString().trim() ?? '');
   }
 
   Stream<String> statusStream() {
@@ -95,12 +116,32 @@ class FirebaseHvacService {
   Future<void> setFan(bool enabled) => setCommand(fanRef, enabled);
   Future<void> setHeater(bool enabled) => setCommand(heaterRef, enabled);
 
+  Future<void> setRoomUnit({
+    required String roomId,
+    required int unitIndex,
+    required bool enabled,
+  }) async {
+    await roomUnitRef(roomId, unitIndex).set(enabled ? 1 : 0);
+  }
+
   double _doubleFromEvent(DatabaseEvent event) {
     final value = event.snapshot.value;
     if (value == null) {
       return 0;
     }
     return double.tryParse(value.toString()) ?? 0;
+  }
+
+  bool _boolFromEvent(DatabaseEvent event) {
+    final value = event.snapshot.value;
+    if (value == null) {
+      return false;
+    }
+    final text = value.toString().trim().toLowerCase();
+    if (text == '1' || text == 'true' || text == 'on' || text == 'fault') {
+      return true;
+    }
+    return false;
   }
 
   HvacLiveData initialDataFor(HvacSystemType systemType) {
